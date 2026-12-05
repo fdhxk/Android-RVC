@@ -1,9 +1,9 @@
 #!/bin/bash
-# RVC翻唱工具 - 环境备份脚本（卖家使用）
+# RVC翻唱工具 - 环境备份脚本（打包分发用）
 # 在已经装好环境（install.sh 跑完）的 Termux 中运行
 # 用法: bash backup.sh
-#   完整版: 包含 hubert/rmvpe 模型文件，客户恢复后直接可用（推荐，默认）
-#   精简版: bash backup.sh 精简 （不包含模型，备份包小，客户需自行放入 hubert/rmvpe）
+#   完整版: 包含 hubert/rmvpe 模型文件，恢复后直接可用（推荐，默认）
+#   精简版: bash backup.sh 精简 （不包含模型，备份包小，恢复后需自行放入 hubert/rmvpe）
 
 set -e
 
@@ -55,9 +55,9 @@ fi
 # 4. 提示模式
 if [ "$MODE" = "精简" ]; then
     echo -e "${YELLOW}精简模式: 不包含 hubert/rmvpe 模型文件${NC}"
-    echo "（客户恢复后需要把这两个文件放回对应目录）"
+    echo "（恢复后需要把这两个文件放回对应目录）"
 else
-    echo -e "${GREEN}完整模式: 包含全部模型文件，客户恢复后直接可用${NC}"
+    echo -e "${GREEN}完整模式: 包含全部模型文件，恢复后直接可用${NC}"
 fi
 echo ""
 echo -e "${YELLOW}注意: 环境较大（约3GB），打包可能需要10-30分钟，请保持屏幕常亮${NC}"
@@ -76,7 +76,7 @@ UBUNTU_REL="${UBUNTU_ROOTFS#$PREFIX/}"
 # 容器内的 rvc-app 应用路径（打包时相对归档根）
 CONTAINER_APP="usr/$UBUNTU_REL/root/rvc-app"
 
-# 排除proot自动挂载的Android目录（宿主层无权限读取；客户恢复时proot会自动重建）
+# 排除proot自动挂载的Android目录（宿主层无权限读取；恢复时proot会自动重建）
 BIND_EXCLUDES=(
     --exclude="usr/$UBUNTU_REL/data"
     --exclude="usr/$UBUNTU_REL/mnt/sdcard"
@@ -99,6 +99,7 @@ if [ "$MODE" = "精简" ]; then
         --exclude='usr/var/log/*' \
         --exclude='usr/var/tmp/*' \
         --exclude='usr/var/lib/apt/*' \
+        --exclude='usr/var/lib/proot-distro/sessions/*' \
         --exclude="usr/$UBUNTU_REL/var/cache/apt/*" \
         --exclude="usr/$UBUNTU_REL/root/.cache/*" \
         --exclude="usr/$UBUNTU_REL/tmp/*" \
@@ -120,6 +121,7 @@ else
         --exclude='usr/var/log/*' \
         --exclude='usr/var/tmp/*' \
         --exclude='usr/var/lib/apt/*' \
+        --exclude='usr/var/lib/proot-distro/sessions/*' \
         --exclude="usr/$UBUNTU_REL/var/cache/apt/*" \
         --exclude="usr/$UBUNTU_REL/root/.cache/*" \
         --exclude="usr/$UBUNTU_REL/tmp/*" \
@@ -144,7 +146,7 @@ echo "  文件大小: $SIZE"
 echo "=========================================="
 echo ""
 echo "分发方法:"
-echo "  1. 把备份文件拷到电脑（文件在 手机/Download 目录）"
-echo "  2. 连同 Termux 安装包、restore.sh 一起发给客户"
-echo "  3. 客户按 restore.sh 里的说明操作，恢复后直接可用"
+echo "  1. 将备份文件拷到电脑（文件在 手机/Download 目录）"
+echo "  2. 连同 Termux 安装包、restore.sh 一起发"
+echo "  3. 按 restore.sh 里的说明操作，恢复后直接可用"
 echo ""

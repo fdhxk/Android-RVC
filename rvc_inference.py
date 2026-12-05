@@ -34,6 +34,8 @@ from infer.modules.vc.pipeline import Pipeline
 from infer.modules.vc.utils import get_index_path_from_model
 from infer.lib.jit.get_hubert import get_hubert_model
 
+from rvc_errors import STAGE_LABELS, RvcError, classify_inference_error
+
 
 class RVCInference:
     """RVC推理类，封装翻唱功能"""
@@ -91,25 +93,40 @@ class RVCInference:
     def load_model(self, model_path):
         """
         加载RVC模型
-        
+
         Args:
             model_path: 模型文件路径（.pth格式）
+
+        Raises:
+            RvcError: 文件损坏、不是 RVC 模型、或结构与当前版本不兼容
         """
         # 如果是同一个模型，跳过重新加载
         if self.current_model_path == model_path and self.net_g is not None:
             logger.info(f"模型已加载，跳过: {model_path}")
             return
-        
+
         logger.info(f"加载模型: {model_path}")
-        self.current_model_path = model_path
-        
-        # 加载模型权重
-        self.cpt = torch.load(model_path, map_location="cpu")
-        self.tgt_sr = self.cpt["config"][-1]
-        self.cpt["config"][-3] = self.cpt["weight"]["emb_g.weight"].shape[0]
-        self.if_f0 = self.cpt.get("f0", 1)
-        self.version = self.cpt.get("version", "v1")
-        
+        # 先清掉缓存标记：即使加载失败，下次请求也会重新尝试，
+        # 而不会因为路径相同就沿用上一个模型的音色
+        self.current_model_path = None
+        self.pipeline = None
+
+        cpt = self._read_cpt(model_path)
+
+        try:
+            tgt_sr = cpt["config"][-1]
+            # 用权重里的说话人 embedding 修正配置
+            cpt["config"][-3] = cpt["weight"]["emb_g.weight"].shape[0]
+            if_f0 = cpt.get("f0", 1)
+            version = cpt.get("version", "v1")
+        except Exception as e:
+            raise RvcError(
+                'model',
+                f'模型配置损坏，无法读取采样率/说话人数：{type(e).__name__}: {e}',
+            ) from e
+
+        net_g = None
+
         # ONNX 加速模式：用 onnxruntime 替换 PyTorch Synthesizer
         if self.use_onnx:
             from onnx_engine import OnnxSynthesizerWrapper
@@ -117,42 +134,98 @@ class RVCInference:
                 os.path.dirname(model_path), Path(model_path).stem + ".onnx"
             )
             if os.path.exists(onnx_path):
-                self.net_g = OnnxSynthesizerWrapper(
-                    onnx_path, threads=os.cpu_count() or 4
-                )
-                self.pipeline = Pipeline(self.tgt_sr, self._get_config())
-                logger.info(f"模型加载完成(ONNX加速)，版本: {self.version}，采样率: {self.tgt_sr}")
-                return
-            logger.warning(f"未找到 ONNX 模型: {onnx_path}，回退到 PyTorch 推理")
-        
+                try:
+                    net_g = OnnxSynthesizerWrapper(
+                        onnx_path, threads=os.cpu_count() or 4
+                    )
+                except Exception as e:
+                    raise RvcError(
+                        'model',
+                        f'ONNX 模型加载失败：{os.path.basename(onnx_path)}'
+                        f'（{type(e).__name__}: {e}）',
+                    ) from e
+                logger.info("Synthesizer 使用 ONNX Runtime 加速")
+            else:
+                logger.warning(f"未找到 ONNX 模型: {onnx_path}，回退到 PyTorch 推理")
+
         # 根据版本选择模型类
-        synthesizer_class = {
-            ("v1", 1): SynthesizerTrnMs256NSFsid,
-            ("v1", 0): SynthesizerTrnMs256NSFsid_nono,
-            ("v2", 1): SynthesizerTrnMs768NSFsid,
-            ("v2", 0): SynthesizerTrnMs768NSFsid_nono,
-        }
-        
-        model_class = synthesizer_class.get(
-            (self.version, self.if_f0), SynthesizerTrnMs256NSFsid
-        )
-        
-        self.net_g = model_class(*self.cpt["config"], is_half=self.is_half)
-        del self.net_g.enc_q
-        
-        self.net_g.load_state_dict(self.cpt["weight"], strict=False)
-        self.net_g.eval().to(self.device)
-        
-        if self.is_half:
-            self.net_g = self.net_g.half()
-        else:
-            self.net_g = self.net_g.float()
-        
-        # 创建pipeline
-        self.pipeline = Pipeline(self.tgt_sr, self._get_config())
-        
-        logger.info(f"模型加载完成，版本: {self.version}，采样率: {self.tgt_sr}")
-    
+        if net_g is None:
+            synthesizer_class = {
+                ("v1", 1): SynthesizerTrnMs256NSFsid,
+                ("v1", 0): SynthesizerTrnMs256NSFsid_nono,
+                ("v2", 1): SynthesizerTrnMs768NSFsid,
+                ("v2", 0): SynthesizerTrnMs768NSFsid_nono,
+            }
+            model_class = synthesizer_class.get(
+                (version, if_f0), SynthesizerTrnMs256NSFsid
+            )
+            try:
+                net_g = model_class(*cpt["config"], is_half=self.is_half)
+                del net_g.enc_q
+                net_g.load_state_dict(cpt["weight"], strict=False)
+                net_g.eval().to(self.device)
+                if self.is_half:
+                    net_g = net_g.half()
+                else:
+                    net_g = net_g.float()
+            except Exception as e:
+                raise RvcError(
+                    'model',
+                    '模型加载失败：模型结构与当前 RVC 版本不兼容或文件已损坏'
+                    f'（{type(e).__name__}: {e}）',
+                ) from e
+
+        try:
+            pipeline = Pipeline(tgt_sr, self._get_config())
+        except Exception as e:
+            raise RvcError(
+                'inference', f'推理管线初始化失败：{type(e).__name__}: {e}'
+            ) from e
+
+        # 全部成功后才提交状态，避免失败时留下半截状态
+        self.cpt = cpt
+        self.tgt_sr = tgt_sr
+        self.if_f0 = if_f0
+        self.version = version
+        self.net_g = net_g
+        self.pipeline = pipeline
+        self.current_model_path = model_path
+
+        logger.info(f"模型加载完成，版本: {version}，采样率: {tgt_sr}")
+
+    def _read_cpt(self, model_path):
+        """读取 .pth 并校验它是不是 RVC 模型"""
+        try:
+            cpt = torch.load(model_path, map_location="cpu")
+        except Exception as e:
+            raise RvcError(
+                'model', f'模型文件损坏或格式不支持：{type(e).__name__}: {e}'
+            ) from e
+
+        if not isinstance(cpt, dict) or 'config' not in cpt or 'weight' not in cpt:
+            raise RvcError(
+                'model',
+                '这不是 RVC 模型：文件里缺少 config/weight 字段，'
+                '请使用 RVC 训练导出的 .pth',
+            )
+        return cpt
+
+    def probe_model(self, model_path):
+        """读取模型信息（不加载权重到内存），失败抛 RvcError"""
+        cpt = self._read_cpt(model_path)
+        try:
+            return {
+                "version": cpt.get("version", "v1"),
+                "f0": cpt.get("f0", 1),
+                "sample_rate": cpt["config"][-1],
+                "speakers": cpt["weight"]["emb_g.weight"].shape[0],
+            }
+        except Exception as e:
+            raise RvcError(
+                'model',
+                f'模型配置损坏，无法读取采样率/说话人数：{type(e).__name__}: {e}',
+            ) from e
+
     def _get_config(self):
         """获取配置对象"""
         class Config:
@@ -201,11 +274,11 @@ class RVCInference:
         logger.info("HuBERT模型加载完成")
     
     def convert(self, input_path, output_path, f0_up_key=0, f0_method="harvest",
-                index_path=None, index_rate=0.66, filter_radius=3, 
+                index_path=None, index_rate=0.66, filter_radius=3,
                 resample_sr=0, rms_mix_rate=1, protect=0.33):
         """
         执行语音转换（翻唱）
-        
+
         Args:
             input_path: 输入音频路径
             output_path: 输出音频路径
@@ -217,34 +290,68 @@ class RVCInference:
             resample_sr: 重采样率
             rms_mix_rate: RMS混合率
             protect: 保护参数
-        
+
         Returns:
-            是否成功
+            True
+
+        Raises:
+            RvcError: 失败时带 stage（audio/model/index/asset/inference/output）
         """
+        if self.net_g is None:
+            raise RvcError('model', '尚未加载模型，请重新选择模型后再试')
+
+        # 加载HuBERT
         try:
-            if self.net_g is None:
-                raise RuntimeError("请先加载模型")
-            
-            # 加载HuBERT
             self.load_hubert()
-            
-            # 加载音频
-            logger.info(f"加载音频: {input_path}")
+        except FileNotFoundError as e:
+            raise RvcError(
+                'asset',
+                '缺少 HuBERT 模型：请放入 assets/hubert/hubert_base.pt，'
+                '或用 PC 端 export_onnx.py 导出 ONNX 版',
+                detail=str(e),
+            ) from e
+        except Exception as e:
+            raise RvcError(
+                'asset', f'HuBERT 模型加载失败：{type(e).__name__}: {e}'
+            ) from e
+
+        # 加载音频
+        logger.info(f"加载音频: {input_path}")
+        try:
             audio = load_audio(input_path, 16000)
-            audio_max = np.abs(audio).max() / 0.95
-            if audio_max > 1:
-                audio /= audio_max
-            
-            # 获取索引路径
-            if index_path is None or index_path == "":
-                index_path = ""
-            elif not os.path.exists(index_path):
-                logger.warning(f"索引文件不存在: {index_path}")
-                index_path = ""
-            
-            # 执行转换
-            logger.info("开始语音转换...")
-            times = [0, 0, 0]
+        except Exception as e:
+            raise RvcError(
+                'audio',
+                '音频无法解码：文件可能已损坏或格式不受支持'
+                '（可先转成 wav/mp3 再试）',
+                detail=f'{type(e).__name__}: {e}',
+            ) from e
+
+        if audio is None or audio.size == 0:
+            raise RvcError('audio', '音频里没有可用的声音数据（可能没有音频轨道）')
+        if len(audio) < 4800:
+            raise RvcError('audio', '音频太短（不足 0.3 秒），无法提取音高')
+
+        peak = float(np.abs(audio).max())
+        if peak < 1e-3:
+            logger.warning("音频几乎是静音，转换结果可能无声")
+        audio_max = peak / 0.95
+        if audio_max > 1:
+            audio = audio / audio_max
+
+        # 索引校验（pipeline 内部会吞掉索引读取错误，这里提前给出明确原因）
+        if index_path is None or index_path == "":
+            index_path = ""
+        elif not os.path.exists(index_path):
+            logger.warning(f"索引文件不存在: {index_path}")
+            index_path = ""
+        else:
+            self._check_index(index_path)
+
+        # 执行转换
+        logger.info("开始语音转换...")
+        times = [0, 0, 0]
+        try:
             audio_opt = self.pipeline.pipeline(
                 self.hubert_model,
                 self.net_g,
@@ -265,50 +372,87 @@ class RVCInference:
                 protect,
                 None,  # f0_file
             )
-            
-            # 确定输出采样率
-            if self.tgt_sr != resample_sr >= 16000:
-                tgt_sr = resample_sr
-            else:
-                tgt_sr = self.tgt_sr
-            
-            # 保存音频
-            logger.info(f"保存音频: {output_path}")
-            wavfile.write(output_path, tgt_sr, audio_opt)
-            
-            logger.info(f"转换完成，耗时: npy={times[0]:.2f}s, f0={times[1]:.2f}s, infer={times[2]:.2f}s")
-            return True
-            
         except Exception as e:
-            logger.error(f"转换失败: {str(e)}")
-            logger.error(traceback.format_exc())
-            return False
-    
+            stage, message = classify_inference_error(e)
+            if stage == 'index':
+                message = (message + f'（当前索引: {os.path.basename(index_path)}）')
+            raise RvcError(stage, message, detail=traceback.format_exc()) from e
+
+        if audio_opt is None or len(audio_opt) == 0:
+            raise RvcError(
+                'inference',
+                '推理没有产出音频：音频可能过短或音高提取失败，'
+                '请换一段人声清晰的音频再试',
+            )
+
+        # 确定输出采样率
+        if self.tgt_sr != resample_sr >= 16000:
+            tgt_sr = resample_sr
+        else:
+            tgt_sr = self.tgt_sr
+
+        # 保存音频
+        logger.info(f"保存音频: {output_path}")
+        try:
+            wavfile.write(output_path, tgt_sr, audio_opt)
+        except Exception as e:
+            raise RvcError(
+                'output',
+                f'结果文件写入失败：磁盘空间可能不足（{type(e).__name__}: {e}）',
+            ) from e
+
+        logger.info(
+            "转换完成，耗时: npy=%.2fs, f0=%.2fs, infer=%.2fs",
+            times[0], times[1], times[2],
+        )
+        return True
+
+    def _check_index(self, index_path):
+        """校验索引能否读取、维度是否与模型版本匹配"""
+        expect = 256 if self.version == 'v1' else 768
+        try:
+            import faiss
+            index = faiss.read_index(index_path)
+        except ImportError as e:
+            raise RvcError(
+                'asset', '运行环境缺少 faiss，无法使用索引', detail=str(e)
+            ) from e
+        except Exception as e:
+            raise RvcError(
+                'index',
+                f'索引文件损坏或无法读取：{os.path.basename(index_path)}'
+                f'（{type(e).__name__}: {e}）',
+            ) from e
+
+        if index.d != expect:
+            raise RvcError(
+                'index',
+                f'索引与模型不匹配：索引维度 {index.d}，'
+                f'{self.version} 模型需要 {expect} 维，'
+                '请换用与模型配套的 .index 文件',
+            )
+
     def list_models(self):
         """列出所有可用模型"""
         models = []
         for f in self.models_dir.glob("*.pth"):
+            onnx_path = f.with_suffix(".onnx")
             models.append({
                 "name": f.stem,
                 "path": str(f),
-                "size": f.stat().st_size
+                "size": f.stat().st_size,
+                "has_onnx": onnx_path.exists()
             })
+        models.sort(key=lambda m: m["name"].lower())
         return models
     
     def get_model_info(self, model_path):
-        """获取模型信息"""
+        """获取模型信息（兼容旧接口：失败返回 None）"""
         try:
-            cpt = torch.load(model_path, map_location="cpu")
-            return {
-                "version": cpt.get("version", "v1"),
-                "f0": cpt.get("f0", 1),
-                "sample_rate": cpt["config"][-1],
-                "speakers": cpt["config"][-3]
-            }
-        except Exception as e:
-            logger.error(f"获取模型信息失败: {str(e)}")
+            return self.probe_model(model_path)
+        except RvcError as e:
+            logger.error(f"获取模型信息失败: {e.message}")
             return None
-
 
 # 全局推理器实例
 _inference = None
@@ -337,17 +481,20 @@ if __name__ == "__main__":
     args = parser.parse_args()
     
     inference = RVCInference()
-    inference.load_model(args.model)
-    success = inference.convert(
-        args.input, 
-        args.output, 
-        f0_up_key=args.key,
-        f0_method=args.method,
-        index_path=args.index
-    )
-    
-    if success:
-        print("转换完成！")
-    else:
-        print("转换失败！")
+    try:
+        inference.load_model(args.model)
+        inference.convert(
+            args.input,
+            args.output,
+            f0_up_key=args.key,
+            f0_method=args.method,
+            index_path=args.index
+        )
+    except RvcError as e:
+        label = STAGE_LABELS.get(e.stage, e.stage)
+        print(f"转换失败（{label}）：{e.message}")
+        if e.detail:
+            print(f"详细: {e.detail}")
         sys.exit(1)
+
+    print("转换完成！")

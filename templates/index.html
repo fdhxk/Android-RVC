@@ -2,189 +2,257 @@
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>RVC翻唱工具</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#F4F6F2">
+    <meta name="color-scheme" content="light">
+    <title>翻唱工具</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=14">
 </head>
 <body>
-    <div class="container">
+    <!-- 图标库（内联，离线可用） -->
+    <svg class="svg-sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg">
+        <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></symbol>
+        <symbol id="i-refresh" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></symbol>
+        <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M1 9h3M1 15h3M20 9h3M20 15h3"/></symbol>
+        <symbol id="i-upload-cloud" viewBox="0 0 24 24"><polyline points="16 16 12 12 8 16"/><line x1="12" y1="12" x2="12" y2="21"/><path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3"/></symbol>
+        <symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></symbol>
+        <symbol id="i-sliders" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></symbol>
+        <symbol id="i-play" viewBox="0 0 24 24"><polygon points="6 3 20 12 6 21 6 3"/></symbol>
+        <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></symbol>
+        <symbol id="i-again" viewBox="0 0 24 24"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></symbol>
+        <symbol id="i-trash" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></symbol>
+        <symbol id="i-check" viewBox="0 0 24 24"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></symbol>
+        <symbol id="i-chevron-down" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></symbol>
+    </svg>
+
+    <div class="page">
         <!-- 头部 -->
-        <header class="header">
-            <div class="logo">
-                <i class="fas fa-music"></i>
-                <h1>RVC翻唱工具</h1>
+        <header class="masthead">
+            <div class="masthead-top">
+                <span class="kicker"><span class="kicker-dot"></span>本地服务</span>
+                <div class="status" id="status">
+                    <span class="status-dot"></span>
+                    <span class="status-text">连接中...</span>
+                </div>
             </div>
-            <div class="status" id="status">
-                <span class="status-dot"></span>
-                <span class="status-text">连接中...</span>
-            </div>
+            <h1 class="masthead-title">翻唱工具</h1>
         </header>
 
-        <!-- 主要内容 -->
         <main class="main">
-            <!-- 模型选择区域 -->
-            <section class="section model-section">
-                <h2><i class="fas fa-robot"></i> 选择模型</h2>
-                <div class="model-selector">
-                    <select id="modelSelect" class="select-input">
-                        <option value="">-- 请选择模型 --</option>
-                    </select>
-                    <button id="refreshModels" class="btn btn-secondary" title="刷新模型列表">
-                        <i class="fas fa-sync-alt"></i>
+            <!-- 模型：选择 + 上传 -->
+            <section class="card">
+                <div class="section-head">
+                    <span class="icon-chip"><svg class="icon" aria-hidden="true"><use href="#i-cpu"></use></svg></span>
+                    <h2>选择模型</h2>
+                    <button id="refreshModels" class="icon-btn" type="button" title="刷新模型列表" aria-label="刷新模型列表">
+                        <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg>
                     </button>
                 </div>
-                <div class="model-info" id="modelInfo" style="display: none;">
-                    <div class="info-item">
-                        <span class="label">版本:</span>
-                        <span id="modelVersion">-</span>
-                    </div>
-                    <div class="info-item">
-                        <span class="label">采样率:</span>
-                        <span id="modelSampleRate">-</span>
+
+                <div class="field">
+                    <div class="model-picker" id="modelPicker">
+                        <button type="button" class="select-input model-trigger" id="modelTrigger" aria-haspopup="listbox" aria-expanded="false" aria-controls="modelPanel">
+                            <span class="model-trigger-text is-placeholder" id="modelTriggerText">-- 请选择模型 --</span>
+                            <span class="onnx-chip" id="modelTriggerOnnx" hidden>onnx</span>
+                            <svg class="icon select-chevron" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
+                        </button>
+                        <div class="model-panel" id="modelPanel" hidden>
+                            <ul class="model-list" id="modelList" role="listbox" aria-label="模型列表"></ul>
+                            <p class="model-empty" id="modelEmpty">还没有模型，先在上面上传一个 .pth 吧</p>
+                        </div>
+                        <select id="modelSelect" class="model-select-hidden" tabindex="-1" aria-hidden="true">
+                            <option value="">-- 请选择模型 --</option>
+                        </select>
                     </div>
                 </div>
-                
-                <!-- 上传模型 -->
-                <div class="upload-section">
-                    <h3><i class="fas fa-upload"></i> 上传新模型</h3>
-                    <div class="upload-area" id="uploadArea">
-                        <i class="fas fa-cloud-upload-alt"></i>
-                        <p>拖拽模型文件到此处或点击上传</p>
-                        <p class="hint">支持 .pth 格式</p>
-                        <input type="file" id="modelFile" accept=".pth" style="display: none;">
-                    </div>
-                    <div class="upload-progress" id="uploadProgress" style="display: none;">
-                        <div class="progress-bar">
-                            <div class="progress-fill" id="progressFill"></div>
+
+                <div class="meta-wrap" id="modelInfo" style="display: none;">
+                    <div class="meta-grid">
+                        <div class="meta">
+                            <span class="meta-label">版本</span>
+                            <span class="meta-value" id="modelVersion">-</span>
                         </div>
-                        <span class="progress-text" id="progressText">0%</span>
+                        <div class="meta">
+                            <span class="meta-label">采样率</span>
+                            <span class="meta-value" id="modelSampleRate">-</span>
+                        </div>
                     </div>
+                </div>
+
+                <div class="divider"></div>
+
+                <div class="sub-head">
+                    <h3>上传新模型</h3>
+                    <span class="sub-meta">.pth</span>
+                </div>
+                <div class="dropzone" id="uploadArea" role="button" tabindex="0" aria-label="上传模型文件">
+                    <span class="dropzone-icon"><svg class="icon" aria-hidden="true"><use href="#i-upload-cloud"></use></svg></span>
+                    <p class="dropzone-title">拖拽模型文件到此处或点击上传</p>
+                    <p class="dropzone-hint">支持 .pth 格式</p>
+                    <input type="file" id="modelFile" accept=".pth" style="display: none;">
+                </div>
+                <div class="upload-progress" id="uploadProgress" style="display: none;">
+                    <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+                    <span class="progress-text" id="progressText">0%</span>
                 </div>
             </section>
 
-            <!-- 音频上传区域 -->
-            <section class="section audio-section">
-                <h2><i class="fas fa-file-audio"></i> 上传音频</h2>
-                <div class="audio-upload" id="audioUpload">
-                    <i class="fas fa-microphone"></i>
-                    <p>拖拽音频文件到此处或点击上传</p>
-                    <p class="hint">支持 WAV, MP3, FLAC, OGG 等格式</p>
+            <!-- 音频上传 -->
+            <section class="card">
+                <div class="section-head">
+                    <span class="icon-chip"><svg class="icon" aria-hidden="true"><use href="#i-mic"></use></svg></span>
+                    <h2>上传音频</h2>
+                    <span class="head-meta">WAV · MP3 · FLAC</span>
+                </div>
+
+                <div class="dropzone dropzone--audio" id="audioUpload" role="button" tabindex="0" aria-label="上传音频文件">
+                    <span class="dropzone-icon"><svg class="icon" aria-hidden="true"><use href="#i-mic"></use></svg></span>
+                    <p class="dropzone-title">拖拽音频文件到此处或点击上传</p>
+                    <p class="dropzone-hint">支持 WAV, MP3, FLAC, OGG 等格式</p>
                     <input type="file" id="audioFile" accept=".wav,.mp3,.flac,.ogg,.m4a,.aac" style="display: none;">
                 </div>
+
                 <div class="audio-preview" id="audioPreview" style="display: none;">
-                    <div class="audio-info">
-                        <i class="fas fa-music"></i>
-                        <span id="audioName">-</span>
-                        <span id="audioSize">-</span>
+                    <div class="file-row">
+                        <span class="file-icon"><svg class="icon" aria-hidden="true"><use href="#i-music"></use></svg></span>
+                        <div class="file-meta">
+                            <span class="file-name" id="audioName">-</span>
+                            <span class="file-size" id="audioSize">-</span>
+                        </div>
+                        <button id="clearAudio" class="btn btn-ghost btn-small" type="button">
+                            <svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg> 移除
+                        </button>
                     </div>
-                    <audio id="audioPlayer" controls></audio>
-                    <button id="clearAudio" class="btn btn-danger btn-small">
-                        <i class="fas fa-trash"></i> 移除
-                    </button>
+                    <audio id="audioPlayer" class="audio-player" controls></audio>
                 </div>
             </section>
 
             <!-- 参数设置 -->
-            <section class="section params-section">
-                <h2><i class="fas fa-sliders-h"></i> 参数设置</h2>
-                <div class="params-grid">
+            <section class="card">
+                <div class="section-head">
+                    <span class="icon-chip"><svg class="icon" aria-hidden="true"><use href="#i-sliders"></use></svg></span>
+                    <h2>参数设置</h2>
+                    <span class="head-meta">默认即可</span>
+                </div>
+
+                <div class="param-list">
                     <div class="param-item">
-                        <label for="f0UpKey">
-                            <i class="fas fa-key"></i> 变调（半音）
-                        </label>
-                        <input type="range" id="f0UpKey" min="-12" max="12" value="0" class="range-input">
-                        <span class="range-value" id="f0UpKeyValue">0</span>
+                        <div class="param-row">
+                            <label for="f0UpKey">变调</label>
+                            <span class="param-value" id="f0UpKeyValue" data-unit="半音">0</span>
+                        </div>
+                        <input type="range" id="f0UpKey" min="-24" max="24" value="0" class="range-input">
                     </div>
-                    
+
                     <div class="param-item">
-                        <label for="f0Method">
-                            <i class="fas fa-wave-square"></i> 音高提取方法
-                        </label>
-                        <select id="f0Method" class="select-input">
+                        <div class="param-row">
+                            <span class="param-label">
+                                <label for="f0Method">音高提取方法</label>
+                                <button type="button" class="help-dot" id="f0MethodHelp" aria-expanded="false" aria-controls="f0MethodHelpPanel" aria-label="音高提取方法有什么用">?</button>
+                            </span>
+                        </div>
+                        <div class="segmented" id="f0MethodGroup" role="group" aria-label="音高提取方法">
+                            <button type="button" class="seg is-active" data-value="harvest" aria-pressed="true">Harvest</button>
+                            <button type="button" class="seg" data-value="pm" aria-pressed="false">PM</button>
+                            <button type="button" class="seg" data-value="crepe" aria-pressed="false">Crepe</button>
+                        </div>
+                        <select id="f0Method" class="select-input" style="display: none;" aria-hidden="true" tabindex="-1">
                             <option value="harvest">Harvest（推荐）</option>
                             <option value="pm">PM（快速）</option>
                             <option value="crepe">Crepe（高质量）</option>
                         </select>
                     </div>
-                    
+
+                    <div class="help-panel" id="f0MethodHelpPanel" hidden>
+                        <p>决定模型从音频里怎么抓音高，会直接影响跑不跑调、有没有电音感，以及转换快不快。</p>
+                        <ul>
+                            <li><strong>Harvest</strong>：最稳，默认推荐。流行、人声清楚的歌首选，速度中等。</li>
+                            <li><strong>PM</strong>：最快。长音频省时间，但细节和音准控制弱一些。</li>
+                            <li><strong>Crepe</strong>：最细也最慢。气息声、低音更准，但对机器性能要求高。</li>
+                        </ul>
+                        <p class="help-tip">拿不准就保持 Harvest。</p>
+                    </div>
+
                     <div class="param-item">
-                        <label for="indexRate">
-                            <i class="fas fa-percentage"></i> 索引匹配率
-                        </label>
+                        <div class="param-row">
+                            <label for="indexRate">索引匹配率</label>
+                            <span class="param-value" id="indexRateValue">0.66</span>
+                        </div>
                         <input type="range" id="indexRate" min="0" max="1" step="0.01" value="0.66" class="range-input">
-                        <span class="range-value" id="indexRateValue">0.66</span>
                     </div>
-                    
+
                     <div class="param-item">
-                        <label for="filterRadius">
-                            <i class="fas fa-filter"></i> 滤波半径
-                        </label>
+                        <div class="param-row">
+                            <label for="filterRadius">滤波半径</label>
+                            <span class="param-value" id="filterRadiusValue">3</span>
+                        </div>
                         <input type="range" id="filterRadius" min="0" max="7" value="3" class="range-input">
-                        <span class="range-value" id="filterRadiusValue">3</span>
                     </div>
-                    
+
                     <div class="param-item">
-                        <label for="rmsMixRate">
-                            <i class="fas fa-volume-up"></i> RMS混合率
-                        </label>
+                        <div class="param-row">
+                            <label for="rmsMixRate">RMS混合率</label>
+                            <span class="param-value" id="rmsMixRateValue">1</span>
+                        </div>
                         <input type="range" id="rmsMixRate" min="0" max="1" step="0.01" value="1" class="range-input">
-                        <span class="range-value" id="rmsMixRateValue">1</span>
                     </div>
-                    
+
                     <div class="param-item">
-                        <label for="protect">
-                            <i class="fas fa-shield-alt"></i> 保护参数
-                        </label>
+                        <div class="param-row">
+                            <label for="protect">保护参数</label>
+                            <span class="param-value" id="protectValue">0.33</span>
+                        </div>
                         <input type="range" id="protect" min="0" max="0.5" step="0.01" value="0.33" class="range-input">
-                        <span class="range-value" id="protectValue">0.33</span>
                     </div>
                 </div>
             </section>
 
             <!-- 转换按钮 -->
-            <section class="section action-section">
-                <button id="convertBtn" class="btn btn-primary btn-large" disabled>
-                    <i class="fas fa-play"></i> 开始翻唱
+            <section class="action">
+                <button id="convertBtn" class="btn btn-primary btn-large" type="button" disabled>
+                    <svg class="icon icon--solid" aria-hidden="true"><use href="#i-play"></use></svg>
+                    开始翻唱
                 </button>
             </section>
 
             <!-- 结果区域 -->
-            <section class="section result-section" id="resultSection" style="display: none;">
-                <h2><i class="fas fa-check-circle"></i> 转换结果</h2>
-                <div class="result-content">
-                    <div class="result-info">
-                        <div class="info-item">
-                            <span class="label">状态:</span>
-                            <span id="resultStatus">-</span>
-                        </div>
-                        <div class="info-item">
-                            <span class="label">耗时:</span>
-                            <span id="resultTime">-</span>
-                        </div>
+            <section class="card result-card" id="resultSection" style="display: none;">
+                <div class="section-head">
+                    <span class="icon-chip"><svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg></span>
+                    <h2>转换结果</h2>
+                </div>
+                <div class="meta-grid">
+                    <div class="meta">
+                        <span class="meta-label">状态</span>
+                        <span class="meta-value" id="resultStatus">-</span>
                     </div>
-                    <audio id="resultPlayer" controls></audio>
-                    <div class="result-actions">
-                        <button id="downloadBtn" class="btn btn-success">
-                            <i class="fas fa-download"></i> 下载音频
-                        </button>
-                        <button id="convertAgain" class="btn btn-secondary">
-                            <i class="fas fa-redo"></i> 再次转换
-                        </button>
+                    <div class="meta">
+                        <span class="meta-label">耗时</span>
+                        <span class="meta-value" id="resultTime">-</span>
                     </div>
+                </div>
+                <p class="result-error" id="resultError" style="display: none;"></p>
+                <audio id="resultPlayer" class="audio-player" controls></audio>
+                <div class="result-actions">
+                    <button id="downloadBtn" class="btn btn-primary" type="button">
+                        <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg> 下载音频
+                    </button>
+                    <button id="convertAgain" class="btn btn-secondary" type="button">
+                        <svg class="icon" aria-hidden="true"><use href="#i-again"></use></svg> 再次转换
+                    </button>
                 </div>
             </section>
         </main>
 
         <!-- 页脚 -->
         <footer class="footer">
-            <p>RVC翻唱工具 - 基于AI的语音转换技术</p>
+            <p>翻唱工具 - 基于AI的语音转换技术</p>
         </footer>
     </div>
 
     <!-- 加载提示 -->
     <div class="loading-overlay" id="loadingOverlay" style="display: none;">
-        <div class="loading-content">
+        <div class="loading-card">
             <div class="spinner"></div>
             <p id="loadingText">处理中...</p>
         </div>
@@ -193,6 +261,6 @@
     <!-- 消息提示 -->
     <div class="toast-container" id="toastContainer"></div>
 
-    <script src="{{ url_for('static', filename='js/app.js') }}"></script>
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=14"></script>
 </body>
 </html>

@@ -9,6 +9,7 @@ import uuid
 import logging
 import re
 import time
+import traceback
 from pathlib import Path
 
 from flask import Flask, request, jsonify, send_file, render_template
@@ -20,6 +21,7 @@ current_dir = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, current_dir)
 
 from rvc_inference import RVCInference
+from rvc_errors import RvcError, sanitize_model_filename, shorten
 
 # 配置日志
 logging.basicConfig(
@@ -75,6 +77,31 @@ def allowed_file(filename):
            filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS
 
 
+def _cleanup(*paths):
+    """删除失败请求留下的临时文件"""
+    for path in paths:
+        try:
+            if path and os.path.exists(path):
+                os.remove(path)
+        except Exception as e:
+            logger.warning(f"清理文件失败: {path} - {e}")
+
+
+def _error_response(err, status=None):
+    """把 RvcError 转成统一 JSON，stage 用于前端区分音频/模型/索引等问题"""
+    if status is None:
+        status = 400 if err.stage in ('audio', 'model', 'index') else 500
+    logger.error(f"请求失败[{err.stage}]: {err.message}")
+    if err.detail:
+        logger.error(f"详细: {err.detail}")
+    return jsonify({
+        'success': False,
+        'stage': err.stage,
+        'error': err.message,
+        'detail': err.detail,
+    }), status
+
+
 @app.route('/')
 def index():
     """主页"""
@@ -98,6 +125,59 @@ def list_models():
         }), 500
 
 
+@app.route('/api/models/<model_name>', methods=['DELETE'])
+def delete_model(model_name):
+    """删除模型：.pth + 同名 .onnx + 同名 .index"""
+    try:
+        if not re.match(r'^[\w\-]+$', model_name):
+            return jsonify({
+                'success': False,
+                'error': '无效的模型名称'
+            }), 400
+
+        model_dir = Path(app.config['MODELS_FOLDER'])
+        model_path = model_dir / f'{model_name}.pth'
+        if not model_path.exists():
+            return jsonify({
+                'success': False,
+                'error': f'模型不存在: {model_name}'
+            }), 404
+
+        # 只删与本模型同名的文件，避免误删同前缀的其它模型
+        targets = [
+            model_path,
+            model_dir / f'{model_name}.onnx',
+            model_dir / f'{model_name}.index',
+        ]
+        targets.extend(model_dir.glob(f'{model_name}_*.index'))
+
+        deleted = []
+        for path in targets:
+            if path.exists() and path.is_file():
+                path.unlink()
+                deleted.append(path.name)
+
+        # 若删掉的正是内存里缓存的模型，重置缓存，避免同名模型重传后仍用旧权重
+        if getattr(inference, 'current_model_path', None) == str(model_path):
+            inference.current_model_path = None
+            if hasattr(inference, 'net_g'):
+                inference.net_g = None
+
+        logger.info(f"模型已删除: {model_name}，文件: {deleted}")
+        return jsonify({
+            'success': True,
+            'message': '模型已删除',
+            'deleted': deleted
+        })
+
+    except Exception as e:
+        logger.error(f"删除模型失败: {str(e)}")
+        return jsonify({
+            'success': False,
+            'error': str(e)
+        }), 500
+
+
 @app.route('/api/models/upload', methods=['POST'])
 def upload_model():
     """上传模型文件"""
@@ -105,6 +185,7 @@ def upload_model():
         if 'model' not in request.files:
             return jsonify({
                 'success': False,
+                'stage': 'model',
                 'error': '没有上传模型文件'
             }), 400
         
@@ -112,29 +193,35 @@ def upload_model():
         if file.filename == '':
             return jsonify({
                 'success': False,
+                'stage': 'model',
                 'error': '未选择文件'
             }), 400
         
-        if not file.filename.endswith('.pth'):
+        if not file.filename.lower().endswith('.pth'):
             return jsonify({
                 'success': False,
-                'error': '只支持.pth格式的模型文件'
+                'stage': 'param',
+                'error': '只支持 .pth 格式的模型文件'
             }), 400
         
         # 保存模型文件
-        filename = secure_filename(file.filename)
+        filename = sanitize_model_filename(file.filename)
         filepath = os.path.join(app.config['MODELS_FOLDER'], filename)
         file.save(filepath)
         
-        # 获取模型信息
-        model_info = inference.get_model_info(filepath)
+        # 校验确实是 RVC 模型：坏模型在上传阶段就拒绝，不必等到转换才报错
+        try:
+            model_info = inference.probe_model(filepath)
+        except RvcError as e:
+            _cleanup(filepath)
+            return _error_response(e, 400)
         
         logger.info(f"模型上传成功: {filename}")
         return jsonify({
             'success': True,
             'message': '模型上传成功',
             'model': {
-                'name': filename.rsplit('.', 1)[0],
+                'name': Path(filepath).stem,
                 'path': filepath,
                 'info': model_info
             }
@@ -187,11 +274,14 @@ def get_model_info(model_name):
 @app.route('/api/convert', methods=['POST'])
 def convert_audio():
     """执行音频转换"""
+    input_path = None
+    output_path = None
     try:
         # 检查音频文件
         if 'audio' not in request.files:
             return jsonify({
                 'success': False,
+                'stage': 'audio',
                 'error': '没有上传音频文件'
             }), 400
         
@@ -199,12 +289,14 @@ def convert_audio():
         if audio_file.filename == '':
             return jsonify({
                 'success': False,
+                'stage': 'audio',
                 'error': '未选择音频文件'
             }), 400
         
         if not allowed_file(audio_file.filename):
             return jsonify({
                 'success': False,
+                'stage': 'audio',
                 'error': f'不支持的音频格式，支持: {", ".join(ALLOWED_EXTENSIONS)}'
             }), 400
         
@@ -213,8 +305,8 @@ def convert_audio():
         
         try:
             f0_up_key = int(request.form.get('key', 0))
-            if f0_up_key < -12 or f0_up_key > 12:
-                return jsonify({'success': False, 'error': '变调参数必须在-12到12之间'}), 400
+            if f0_up_key < -24 or f0_up_key > 24:
+                return jsonify({'success': False, 'error': '变调参数必须在-24到24之间'}), 400
         except ValueError:
             return jsonify({'success': False, 'error': '无效的变调参数'}), 400
         
@@ -253,6 +345,7 @@ def convert_audio():
         if not model_name:
             return jsonify({
                 'success': False,
+                'stage': 'model',
                 'error': '未选择模型'
             }), 400
         
@@ -261,6 +354,7 @@ def convert_audio():
         if not os.path.exists(model_path):
             return jsonify({
                 'success': False,
+                'stage': 'model',
                 'error': f'模型不存在: {model_name}'
             }), 400
         
@@ -275,48 +369,61 @@ def convert_audio():
         output_path = os.path.join(app.config['OUTPUT_FOLDER'], output_filename)
         
         # 加载模型（如果需要或切换了模型）
-        if inference.current_model_path != model_path or inference.net_g is None:
-            inference.load_model(model_path)
+        try:
+            if inference.current_model_path != model_path or inference.net_g is None:
+                inference.load_model(model_path)
+        except RvcError as e:
+            _cleanup(input_path)
+            return _error_response(e, 400)
         
-        # 查找索引文件
+        # 查找索引文件：优先精确同名，避免 kiki 误配 kiki2.index
         index_path = ""
-        index_files = list(Path(app.config['MODELS_FOLDER']).glob(f"{model_name}*.index"))
-        if index_files:
-            index_path = str(index_files[0])
+        models_dir = Path(app.config['MODELS_FOLDER'])
+        exact_index = models_dir / f"{model_name}.index"
+        if exact_index.exists():
+            index_path = str(exact_index)
+        else:
+            index_files = sorted(models_dir.glob(f"{model_name}*.index"))
+            if index_files:
+                index_path = str(index_files[0])
+        if index_path:
+            logger.info(f"使用索引: {os.path.basename(index_path)}")
         
         # 执行转换
         logger.info(f"开始转换: {audio_filename} -> {output_filename}")
-        success = inference.convert(
-            input_path=input_path,
-            output_path=output_path,
-            f0_up_key=f0_up_key,
-            f0_method=f0_method,
-            index_path=index_path,
-            index_rate=index_rate,
-            filter_radius=filter_radius,
-            rms_mix_rate=rms_mix_rate,
-            protect=protect
-        )
+        try:
+            inference.convert(
+                input_path=input_path,
+                output_path=output_path,
+                f0_up_key=f0_up_key,
+                f0_method=f0_method,
+                index_path=index_path,
+                index_rate=index_rate,
+                filter_radius=filter_radius,
+                rms_mix_rate=rms_mix_rate,
+                protect=protect
+            )
+        except RvcError as e:
+            _cleanup(input_path, output_path)
+            return _error_response(e)
         
-        if success:
-            logger.info(f"转换完成: {output_filename}")
-            return jsonify({
-                'success': True,
-                'message': '转换完成',
-                'output_file': output_filename,
-                'download_url': f'/api/download/{output_filename}'
-            })
-        else:
-            return jsonify({
-                'success': False,
-                'error': '转换失败'
-            }), 500
+        logger.info(f"转换完成: {output_filename}")
+        return jsonify({
+            'success': True,
+            'message': '转换完成',
+            'output_file': output_filename,
+            'download_url': f'/api/download/{output_filename}'
+        })
         
     except Exception as e:
         logger.error(f"转换失败: {str(e)}")
+        logger.error(traceback.format_exc())
+        _cleanup(input_path, output_path)
         return jsonify({
             'success': False,
-            'error': str(e)
+            'stage': 'server',
+            'error': f'服务器内部错误：{type(e).__name__}: {e}',
+            'detail': shorten(traceback.format_exc())
         }), 500
 
 

@@ -4,12 +4,8 @@
 
 set -e
 
-# 本脚本所在目录（git clone 下来的仓库根目录）
-CODE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
-RED='\033[0;31m'
 NC='\033[0m'
 
 echo "=========================================="
@@ -30,7 +26,7 @@ done
 
 if [ -z "$UBUNTU_ROOTFS" ]; then
     echo "错误: 未检测到Ubuntu虚拟系统，请先运行:"
-    echo "  bash $CODE_DIR/install.sh"
+    echo "  bash ~/rvc-app/install.sh"
     exit 1
 fi
 
@@ -38,14 +34,7 @@ fi
 CONTAINER_APP="$UBUNTU_ROOTFS/root/rvc-app"
 if [ ! -f "$CONTAINER_APP/server.py" ]; then
     echo "错误: 容器内找不到 rvc-app/server.py"
-    echo "请先运行: bash $CODE_DIR/install.sh"
-    exit 1
-fi
-
-# 检查必需权重（hubert_base.pt 不进 git，必须由 install.sh 下载）
-if [ ! -f "$CONTAINER_APP/assets/hubert/hubert_base.pt" ]; then
-    echo -e "${RED}错误: 缺少预训练权重 assets/hubert/hubert_base.pt${NC}"
-    echo "重新运行安装脚本会自动下载: bash $CODE_DIR/install.sh"
+    echo "请先运行: bash ~/rvc-app/install.sh"
     exit 1
 fi
 
@@ -58,8 +47,8 @@ fi
 MODEL_COUNT=$(find "$CONTAINER_APP/models" -name "*.pth" 2>/dev/null | wc -l)
 if [ "$MODEL_COUNT" -eq 0 ]; then
     echo -e "${YELLOW}警告: models目录中没有找到模型文件(.pth)${NC}"
-    echo "请将你的RVC模型文件放到 $CODE_DIR/models/ 目录，然后重新运行"
-    echo "  bash $CODE_DIR/install.sh"
+    echo "请将你的RVC模型文件放到 ~/rvc-app/models/ 目录，然后重新运行"
+    echo "  bash ~/rvc-app/install.sh"
     echo "（或运行后通过网页上传模型）"
     echo ""
 fi

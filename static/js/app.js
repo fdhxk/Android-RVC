@@ -13,6 +13,13 @@ const elements = {
     
     // 模型
     modelSelect: document.getElementById('modelSelect'),
+    modelPicker: document.getElementById('modelPicker'),
+    modelTrigger: document.getElementById('modelTrigger'),
+    modelTriggerText: document.getElementById('modelTriggerText'),
+    modelTriggerOnnx: document.getElementById('modelTriggerOnnx'),
+    modelPanel: document.getElementById('modelPanel'),
+    modelList: document.getElementById('modelList'),
+    modelEmpty: document.getElementById('modelEmpty'),
     refreshModels: document.getElementById('refreshModels'),
     modelInfo: document.getElementById('modelInfo'),
     modelVersion: document.getElementById('modelVersion'),
@@ -38,6 +45,8 @@ const elements = {
     f0UpKey: document.getElementById('f0UpKey'),
     f0UpKeyValue: document.getElementById('f0UpKeyValue'),
     f0Method: document.getElementById('f0Method'),
+    f0MethodHelp: document.getElementById('f0MethodHelp'),
+    f0MethodHelpPanel: document.getElementById('f0MethodHelpPanel'),
     indexRate: document.getElementById('indexRate'),
     indexRateValue: document.getElementById('indexRateValue'),
     filterRadius: document.getElementById('filterRadius'),
@@ -54,6 +63,7 @@ const elements = {
     resultSection: document.getElementById('resultSection'),
     resultStatus: document.getElementById('resultStatus'),
     resultTime: document.getElementById('resultTime'),
+    resultError: document.getElementById('resultError'),
     resultPlayer: document.getElementById('resultPlayer'),
     downloadBtn: document.getElementById('downloadBtn'),
     convertAgain: document.getElementById('convertAgain'),
@@ -64,6 +74,18 @@ const elements = {
     
     // 消息
     toastContainer: document.getElementById('toastContainer')
+};
+
+// 失败类别（与后端 rvc_errors.STAGE_LABELS 保持一致）
+const STAGE_LABELS = {
+    audio: '音频',
+    model: '模型',
+    index: '索引',
+    asset: '运行环境',
+    inference: '推理',
+    output: '输出',
+    server: '服务器',
+    param: '参数'
 };
 
 // 状态
@@ -90,6 +112,28 @@ function setupEventListeners() {
     // 模型选择
     elements.modelSelect.addEventListener('change', handleModelSelect);
     elements.refreshModels.addEventListener('click', loadModels);
+
+    // 自定义模型下拉
+    elements.modelTrigger.addEventListener('click', (e) => {
+        e.preventDefault();
+        if (elements.modelPanel.hidden) {
+            openModelPanel();
+        } else {
+            closeModelPanel();
+        }
+    });
+    elements.modelList.addEventListener('click', handleModelListClick);
+    document.addEventListener('click', (e) => {
+        if (!elements.modelPicker.contains(e.target)) {
+            closeModelPanel();
+        }
+    });
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !elements.modelPanel.hidden) {
+            closeModelPanel();
+            elements.modelTrigger.focus();
+        }
+    });
     
     // 模型上传
     elements.uploadArea.addEventListener('click', () => elements.modelFile.click());
@@ -122,6 +166,34 @@ function setupEventListeners() {
     elements.protect.addEventListener('input', (e) => {
         elements.protectValue.textContent = e.target.value;
     });
+    
+    // 音高提取方法：分段控件与隐藏的下拉框同步
+    const methodSegs = Array.from(document.querySelectorAll('#f0MethodGroup .seg'));
+    const syncMethodSegs = () => {
+        methodSegs.forEach((seg) => {
+            const active = seg.dataset.value === elements.f0Method.value;
+            seg.classList.toggle('is-active', active);
+            seg.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+    };
+    methodSegs.forEach((seg) => {
+        seg.addEventListener('click', () => {
+            elements.f0Method.value = seg.dataset.value;
+            syncMethodSegs();
+        });
+    });
+    syncMethodSegs();
+
+    // 音高提取方法说明
+    if (elements.f0MethodHelp && elements.f0MethodHelpPanel) {
+        elements.f0MethodHelp.addEventListener('click', (e) => {
+            e.preventDefault();
+            const willOpen = elements.f0MethodHelpPanel.hidden;
+            elements.f0MethodHelpPanel.hidden = !willOpen;
+            elements.f0MethodHelp.setAttribute('aria-expanded', String(willOpen));
+            elements.f0MethodHelp.classList.toggle('is-open', willOpen);
+        });
+    }
     
     // 转换按钮
     elements.convertBtn.addEventListener('click', startConvert);
@@ -186,14 +258,212 @@ async function loadModels() {
  * 渲染模型列表
  */
 function renderModels(models) {
+    // 隐藏的原生 select 只用来保存当前选中值（保持原有逻辑可用）
+    const previous = elements.modelSelect.value;
     elements.modelSelect.innerHTML = '<option value="">-- 请选择模型 --</option>';
-    
+
     models.forEach(model => {
         const option = document.createElement('option');
         option.value = model.name;
-        option.textContent = `${model.name} (${formatFileSize(model.size)})`;
+        option.textContent = model.name;
         elements.modelSelect.appendChild(option);
     });
+
+    if (previous) {
+        elements.modelSelect.value = previous;
+        if (elements.modelSelect.value !== previous) {
+            elements.modelSelect.value = '';
+        }
+    }
+
+    // 自定义下拉列表
+    elements.modelList.innerHTML = '';
+    models.forEach((model) => {
+        const item = document.createElement('li');
+        item.className = 'model-option';
+        item.dataset.name = model.name;
+        item.setAttribute('role', 'option');
+        item.setAttribute('aria-selected', 'false');
+
+        const main = document.createElement('button');
+        main.type = 'button';
+        main.className = 'model-option-main';
+        main.dataset.name = model.name;
+
+        const name = document.createElement('span');
+        name.className = 'model-option-name';
+        name.textContent = model.name;
+        main.appendChild(name);
+
+        if (model.has_onnx) {
+            const chip = document.createElement('span');
+            chip.className = 'onnx-chip';
+            chip.textContent = 'onnx';
+            main.appendChild(chip);
+        }
+
+        const size = document.createElement('span');
+        size.className = 'model-option-size';
+        size.textContent = formatFileSize(model.size);
+        main.appendChild(size);
+
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'model-del';
+        del.dataset.name = model.name;
+        del.setAttribute('aria-label', `删除模型 ${model.name}`);
+        del.title = '删除模型（同时删除 onnx 与 index）';
+        del.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-trash"></use></svg>';
+
+        const confirm = document.createElement('span');
+        confirm.className = 'model-confirm';
+        confirm.innerHTML = '<button type="button" class="model-confirm-yes">删除</button><button type="button" class="model-confirm-no">取消</button>';
+
+        item.appendChild(main);
+        item.appendChild(del);
+        item.appendChild(confirm);
+        elements.modelList.appendChild(item);
+    });
+
+    elements.modelEmpty.hidden = models.length > 0;
+    syncModelTrigger();
+    markSelectedModel();
+}
+
+/**
+ * 打开模型下拉面板
+ */
+function openModelPanel() {
+    if (!elements.modelPanel.hidden) return;
+    elements.modelPanel.hidden = false;
+    elements.modelPicker.classList.add('is-open');
+    elements.modelTrigger.setAttribute('aria-expanded', 'true');
+    markSelectedModel();
+}
+
+/**
+ * 关闭模型下拉面板
+ */
+function closeModelPanel() {
+    if (elements.modelPanel.hidden) return;
+    elements.modelPanel.hidden = true;
+    elements.modelPicker.classList.remove('is-open');
+    elements.modelTrigger.setAttribute('aria-expanded', 'false');
+    elements.modelList.querySelectorAll('.model-option.is-confirming').forEach((item) => {
+        item.classList.remove('is-confirming');
+    });
+}
+
+/**
+ * 同步触发按钮上的名称与 onnx 标记
+ */
+function syncModelTrigger() {
+    const name = elements.modelSelect.value;
+    let hasOnnx = false;
+
+    elements.modelList.querySelectorAll('.model-option').forEach((item) => {
+        if (item.dataset.name === name) {
+            hasOnnx = !!item.querySelector('.onnx-chip');
+        }
+    });
+
+    elements.modelTriggerText.textContent = name || '-- 请选择模型 --';
+    elements.modelTriggerText.classList.toggle('is-placeholder', !name);
+    elements.modelTriggerOnnx.hidden = !(name && hasOnnx);
+}
+
+/**
+ * 标记当前选中的模型行
+ */
+function markSelectedModel() {
+    const name = elements.modelSelect.value;
+    elements.modelList.querySelectorAll('.model-option').forEach((item) => {
+        const selected = item.dataset.name === name;
+        item.classList.toggle('is-selected', selected);
+        item.setAttribute('aria-selected', selected ? 'true' : 'false');
+    });
+}
+
+/**
+ * 选中模型（写回隐藏 select 并触发现有的信息加载逻辑）
+ */
+function selectModel(name) {
+    if (!name) return;
+    elements.modelSelect.value = name;
+    elements.modelSelect.dispatchEvent(new Event('change'));
+    closeModelPanel();
+}
+
+/**
+ * 模型列表点击（选中 / 删除确认）
+ */
+function handleModelListClick(e) {
+    const delBtn = e.target.closest('.model-del');
+    if (delBtn) {
+        e.stopPropagation();
+        const item = delBtn.closest('.model-option');
+        elements.modelList.querySelectorAll('.model-option.is-confirming').forEach((other) => {
+            if (other !== item) other.classList.remove('is-confirming');
+        });
+        item.classList.add('is-confirming');
+        return;
+    }
+
+    const noBtn = e.target.closest('.model-confirm-no');
+    if (noBtn) {
+        e.stopPropagation();
+        noBtn.closest('.model-option').classList.remove('is-confirming');
+        return;
+    }
+
+    const yesBtn = e.target.closest('.model-confirm-yes');
+    if (yesBtn) {
+        e.stopPropagation();
+        deleteModel(yesBtn.closest('.model-option'));
+        return;
+    }
+
+    const main = e.target.closest('.model-option-main');
+    if (main) {
+        selectModel(main.dataset.name);
+    }
+}
+
+/**
+ * 删除模型（.pth + 同名 .onnx + 同名 .index）
+ */
+async function deleteModel(item) {
+    const name = item.dataset.name;
+    const yesBtn = item.querySelector('.model-confirm-yes');
+    if (!name || (yesBtn && yesBtn.disabled)) return;
+
+    if (yesBtn) yesBtn.disabled = true;
+
+    try {
+        const response = await fetch(`${API_BASE}/api/models/${encodeURIComponent(name)}`, {
+            method: 'DELETE'
+        });
+        const data = await response.json();
+
+        if (!data.success) {
+            throw new Error(data.error || '删除失败');
+        }
+
+        showToast(`已删除 ${name}`, 'success');
+
+        if (state.selectedModel === name) {
+            state.selectedModel = '';
+            elements.modelSelect.value = '';
+            elements.modelInfo.style.display = 'none';
+            updateConvertButton();
+        }
+
+        await loadModels();
+    } catch (error) {
+        if (yesBtn) yesBtn.disabled = false;
+        showToast('删除模型失败: ' + error.message, 'error');
+        console.error('删除模型失败:', error);
+    }
 }
 
 /**
@@ -202,6 +472,8 @@ function renderModels(models) {
 async function handleModelSelect(e) {
     state.selectedModel = e.target.value;
     updateConvertButton();
+    syncModelTrigger();
+    markSelectedModel();
     
     if (state.selectedModel) {
         // 加载模型详细信息
@@ -441,12 +713,13 @@ async function startConvert() {
             showResult(true, duration);
             showToast('转换完成！', 'success');
         } else {
-            showResult(false, duration, data.error);
-            showToast('转换失败: ' + data.error, 'error');
+            const stageLabel = STAGE_LABELS[data.stage] || '请求';
+            showResult(false, duration, data.error, data.stage);
+            showToast(`转换失败（${stageLabel}）：${data.error || '原因未知'}`, 'error');
         }
     } catch (error) {
         hideLoading();
-        showResult(false, 0, '请求失败');
+        showResult(false, 0, '无法连接服务器或请求超时');
         showToast('转换请求失败', 'error');
         console.error('转换失败:', error);
     } finally {
@@ -458,7 +731,7 @@ async function startConvert() {
 /**
  * 显示结果
  */
-function showResult(success, duration, error = '') {
+function showResult(success, duration, error = '', stage = '') {
     elements.resultSection.style.display = 'block';
     elements.resultSection.classList.add('fade-in');
     
@@ -470,6 +743,8 @@ function showResult(success, duration, error = '') {
         // 加载音频
         elements.resultPlayer.src = `${API_BASE}/api/download/${state.currentOutputFile}`;
         elements.downloadBtn.style.display = 'flex';
+        elements.resultError.style.display = 'none';
+        elements.resultError.textContent = '';
     } else {
         elements.resultStatus.textContent = '失败';
         elements.resultStatus.style.color = 'var(--danger-color)';
@@ -477,9 +752,14 @@ function showResult(success, duration, error = '') {
         elements.resultPlayer.src = '';
         elements.downloadBtn.style.display = 'none';
         
+        // 把具体原因留在结果卡片里（toast 会消失，这里不会）
         if (error) {
-            showToast(`转换失败: ${error}`, 'error');
+            const stageLabel = STAGE_LABELS[stage] || '未知';
+            elements.resultError.textContent = `失败原因（${stageLabel}）：${error}`;
+        } else {
+            elements.resultError.textContent = '转换失败，原因未知';
         }
+        elements.resultError.style.display = 'block';
     }
     
     // 滚动到结果
